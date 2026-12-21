@@ -19,6 +19,6 @@ cp -R "$src/internal" "$src/cmd" "$src/go.mod" build/compiler/
 # Give the generic planner room for 14 more without forcing another PC.
 set -- -promote-budget 9000
 if [ "${SFA_GENERIC_IR:-0}" = 1 ]; then
-    set -- -promote-budget 10434 -fpromote-dispatch -fpromote-leaves -fpromote-records
+    set -- -promote-budget 10434
 fi
 build/v2regen regen --rom "$root/sfa2.sfc" --cfg-dir "$root/recomp" --out-dir "$root/build/gen" --funcs-out "$root/build/funcs.h" --compact-code "$@" -promote-list recomp/promote.txt --experimental-direct-width-demand --allow-stubs --jobs 8 -O2 -fdrop-unreached --host-source "$root/port"

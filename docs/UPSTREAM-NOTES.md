@@ -2,7 +2,46 @@
 
 This log keeps cartridge details, traces and policy with the port. The first section records the changes now in the shared working trees. Older sections describe the original experiments and the private patches needed with earlier checkouts.
 
+## Loop analysis and optimization levels
+
+The starting commits were snesrecomp-go `eaf3b2a` and StreetFighterAlpha2DS `25344b2`. Guest `-O2` now includes dispatch, leaf inlining, resident records and `promote-loop-records`. Guest `-O3` adds guarded returns. Lower levels and size profiles keep their previous defaults. All switches accept individual overrides. The port selects `-O2` and no longer names the promotion passes. The HLE and generic builds retain their original promotion budgets and the same list of prioritized routines.
+
+Both sprite loops qualify for the compiler's new pass. Each path back to the helper advances a 16-bit index by four, preserves the bank and leaves the ROM mapping intact. The compiler can copy eight consecutive records with one non-faulting 32-byte peek. It checks unchanged index bounds, alignment and excluded ranges together on entry to the inline helper. A failed guard or unavailable window invokes the original helper before any of the helper's guest effects. This preserves the original per-block exits and guest stack writes. Inlining the helper's flag stores also lets the C compiler remove ones the caller overwrites. All address and character details stay here in the port.
+
+### Matched Arcade profiles
+
+These are modeled ARM9 cycles per guest frame over 1,200 fight intervals in the timed stock 4 MiB interpreter. Each row uses the B-button Arcade replay through the second round for Ryu and the same adjusted X release at guest 3,500 for Adon. The generic builds keep ARM7 audio, mapper, task handling, graphics caches, video and ITCM placement. They omit the command, sprite and frame shortcuts. The linked symbols confirm all four gameplay helpers are absent from the generic cartridge and present in HLE.
+
+| Build | Ryu vs Dan | Adon vs Zangief |
+| --- | ---: | ---: |
+| Original compiler control without HLE | 1,058,541 | 1,073,952 |
+| Generic checkpoint | 976,183 | 1,015,259 |
+| Batched resident reads only, added to checkpoint | 969,649 | 1,011,964 |
+| New generic -O2 including combined guards and inline flag stores | 960,269 | 998,462 |
+| Original HLE reference | 915,227 | 973,882 |
+| HLE rebuilt with new -O2 | 911,378 | 971,520 |
+
+The final pass saved 15,914 and 16,797 cycles per frame over the generic checkpoint. Against the original HLE target the share of the initial gap recovered rose from 57.47% to 68.57% for Ryu and from 58.65% to 75.44% for Adon. With both builds on current -O2, the generic build used 5.36% and 2.77% more cycles than HLE. The remaining gaps were 48,891 and 26,942 cycles per guest frame. For the next investigation, compare the cost of beam-position reads and command dispatch across the same builds before adding more sprite-specific work.
+
+Ryu took 1,200 display refreshes in both builds (59.83 FPS). Adon took 1,202 with generic code (59.73 FPS) and 1,201 with HLE (59.78 FPS). The generic Ryu map took 133 refreshes and first setup took 562, compared with 133 and 561 for rebuilt HLE. Adon setup took 613 versus 609. The two generic windows served two and zero graphics pack reads, with zero live decodes. Hardware frame pacing and flashcart latency still need testing.
+
+The two current builds matched requested keys, sampled pad and WRAM hashes for all 6,783 common Ryu guest entries and 5,832 Adon entries. All 1,201 and 1,202 changed fight images matched in order. Ryu reached combat, KO, scoring, setup and live round two at guests 2,297, 4,898, 5,382, 5,517 and 5,708. Compared with the original HLE reference the generic build showed a different loading image at guest 0 and one fewer changed image at guest 1. After guest 1 all 5,822 and 4,957 common changed images matched in order.
+
+### Local artifacts and reproduction
+
+Run `sh tools/generic-ir.sh` for the new external cartridge in `build/generic-ir/`. Its SHA-256 is `0c84dc8ef7394b242f6f29b8d493280c461e708ce69700ab6fc99665935c5910`. The estimated boot margin is 12,245 bytes and ITCM use is 28,952 bytes. The ordinary image under `build/game/` was left intact. The fresh HLE reference is in `build/generic-ir/loop/hle/`. Keep private test images and prepared assets local.
+
+For an isolated comparison with the previous generic pass set, add `-fno-promote-loop-records` to the generic regeneration command. To reproduce the original compiler control on the new compiler, also disable dispatch, leaves and records with `-fno-promote-dispatch -fno-promote-leaves -fno-promote-records` and use the previous scalar overrides below. Use the earlier replay commands with the adjusted Adon CSV and 6,400 display frames. Compare the local saved profiles from the project root with these commands.
+
+```sh
+d=build/generic-ir
+python3 tools/compare_ir.py "$d/control-b" "$d/loop/generic/b" "$d/loop/hle/b"
+python3 tools/compare_ir.py "$d/shift-baseline" "$d/loop/generic/adon" "$d/loop/hle/adon"
+```
+
 ## Generic promotion versus gameplay HLE
+
+The following measurements and build commands describe the earlier opt-in checkpoint.
 
 The controls use the same stock 4 MiB DS, ARM7 audio, active fighter tables, 72 KiB ROM pager with raster scratch, video and ITCM configuration. The cartridge mapper, S-DD1, task resumption and graphics caches still belong to this port. For every generic row, the command, sprite and frame replacements are all disabled. The HLE row uses the ordinary build with those three groups enabled. The earlier broad baseline below also changed DS configuration, so it answers a different question.
 
