@@ -1,6 +1,13 @@
-"""Bind the C0 controller wait and projectile scans after promotion."""
+"""Bind projectile scans and supply the controller wait on older compilers."""
 from pathlib import Path
 import re
+
+
+def bind_wait(match):
+    if match[3]:
+        return match[0]
+    return match[1] + '    extern void SfaJoyBusy(void);\n    SfaJoyBusy();\n' + match[4]
+
 
 count = 0
 for path in Path('build/gen').glob('promoted*_v2.c'):
@@ -13,8 +20,8 @@ for path in Path('build/gen').glob('promoted*_v2.c'):
     if (SfaEmptyProjectiles(cpu, {pairs})) return 0;''')
     loop = re.compile(r'(  (B\d+): /\* \$c0020c M1X1 \*/\n'
                       r'    \{\n    const uint32 t\d+ = sr_promoted_read8\(cpu, 0xbf4212u\);\n'
-                      r'(?:    [^\n]*\n){1,12}?    if \(c != 0\) \{\n)(    goto \2;)')
-    src, n = loop.subn(r'\1    extern void SfaJoyBusy(void);\n    SfaJoyBusy();\n\3', src)
+                      r'(?:    [^\n]*\n){1,12}?    if \(c != 0\) \{\n)(    sr_promoted_poll_beam\([^\n]*\);\n)?(    goto \2;)')
+    src, n = loop.subn(bind_wait, src)
     count += n
     if src != orig:
         path.write_text(src)

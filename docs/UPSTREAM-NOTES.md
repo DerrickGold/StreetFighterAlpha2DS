@@ -2,6 +2,43 @@
 
 This log keeps cartridge details, traces and policy with the port. The first section records the changes now in the shared working trees. Older sections describe the original experiments and the private patches needed with earlier checkouts.
 
+## Beam polling and command dispatch
+
+Starting points were snesrecomp-go `75de69b` and StreetFighterAlpha2DS `7f41193`. All shared changes are in snesrecomp-go. The port still supplies the mapper, ARM7 audio, task scheduler and graphics cache. Its frame patch detects the generated poll and only inserts the old controller wait with earlier compilers. The generic link has none of the four gameplay HLE functions. The comparison HLE link has `SfaCommandMiss`, `SfaSprites` and `SfaEmptyProjectiles`. Both use the new poll.
+
+* Compact shipping `-O2` and `-O3` enable `beam-polls`. The compiler proves a byte load of HVBJOY, a shift into carry and a taken branch back to the load. The runtime checks the actual bank and observers, charges skipped accesses and stops before the next possible status change. At C0:020C this replaces the port's busy wait. In the Ryu profile the beam-position updates dropped from 73 to 22 per frame. Use `-fno-beam-polls` to turn the pass off.
+* With `promote-dispatch` the predicted handler can combine three to eight consecutive indexed direct-page zero stores under one bounds check. At C6:105C four word stores share a guard. A miss resumes at the first store. A separate runtime fast path reads an available lower-half HiROM jump-table word with one non-faulting peek. It keeps the live target check and falls back to the original bank-wrapped bus reads. A direct pager word-read trial took 947,238 and 982,380 cycles, so the resident peek stayed.
+
+### Matched fight results
+
+Modeled ARM9 cycles per guest frame in the timed 4 MiB interpreter, with JIT disabled. Each sample covers 1,200 intervals in Arcade mode, starting at guest 2,297 for the B-button route and 3,500 for the adjusted Adon replay. The isolated experiments below use the previous generic build as their starting point.
+
+| Build | Ryu vs Dan | Adon vs Zangief |
+| --- | ---: | ---: |
+| Original compiler control | 1,058,541 | 1,073,952 |
+| Previous generic | 960,269 | 998,462 |
+| Beam polling only | 949,115 | 991,280 |
+| Dispatch changes only | 953,902 | 991,433 |
+| Combined generic | 944,448 | 981,534 |
+| HLE rebuilt with the same compiler | 913,490 | 975,999 |
+
+The combined build saved 15,821 and 16,928 cycles per frame over the previous generic build. It used 3.39% and 0.57% more cycles than the fresh HLE build, recovering 78.66% and 94.35% of the original control-to-current-HLE gap. HLE itself got slightly slower in these runs. Against the fixed previous HLE reference the new gaps are 3.63% and 1.03%.
+
+Both generic fights took 1,201 refreshes (59.78 FPS). HLE took 1,200 and 1,201. First round setup took 561 and 609 refreshes for generic versus 571 and 618 for HLE. Requested input, sampled pads and WRAM hashes matched the fresh HLE reference for all 6,759 and 5,808 common guest entries. Ryu passed KO and reached round two. All 1,201 and 1,202 changed top images in the fight windows matched in order with no phase adjustment. Physical hardware and SD latency still need testing.
+
+For the next pass, measure the sprite loop at C0:5C93 together with its ROM helpers. The hot generated piece alone cost about 20.6k and 21.9k cycles per frame. The two resident peek helpers together cost about 7.6k and 9.0k more per frame across the whole generic program than in HLE. These are symbol costs. They cannot be added as an estimate of recoverable time, since HLE does work in separate functions. Also investigate early exits for the empty scans at C0:AE7A and C0:B12A.
+
+### Local comparison builds
+
+Run `sh tools/generic-ir.sh` for the generic external-ROM cartridge. The estimated boot heap margin is 11,765 bytes with 28,952 ITCM bytes used. The ordinary `build/game/` image is unchanged. The previous generic image is in `build/generic-ir/beam-dispatch/previous/`. The new reference HLE image and replay profiles are under `build/generic-ir/beam-dispatch/`. Recheck both local comparisons from the project root with the commands below.
+
+```sh
+d=build/generic-ir
+r="$d/beam-dispatch"
+python3 tools/compare_ir.py "$d/control-b" "$r/generic/b" "$r/hle/b"
+python3 tools/compare_ir.py "$d/shift-baseline" "$r/generic/adon" "$r/hle/adon"
+```
+
 ## Loop analysis and optimization levels
 
 The starting commits were snesrecomp-go `eaf3b2a` and StreetFighterAlpha2DS `25344b2`. Guest `-O2` now includes dispatch, leaf inlining, resident records and `promote-loop-records`. Guest `-O3` adds guarded returns. Lower levels and size profiles keep their previous defaults. All switches accept individual overrides. The port selects `-O2` and no longer names the promotion passes. The HLE and generic builds retain their original promotion budgets and the same list of prioritized routines.
@@ -29,9 +66,9 @@ The two current builds matched requested keys, sampled pad and WRAM hashes for a
 
 ### Local artifacts and reproduction
 
-Run `sh tools/generic-ir.sh` for the new external cartridge in `build/generic-ir/`. Its SHA-256 is `0c84dc8ef7394b242f6f29b8d493280c461e708ce69700ab6fc99665935c5910`. The estimated boot margin is 12,245 bytes and ITCM use is 28,952 bytes. The ordinary image under `build/game/` was left intact. The fresh HLE reference is in `build/generic-ir/loop/hle/`. Keep private test images and prepared assets local.
+The previous generic cartridge is archived in `build/generic-ir/beam-dispatch/previous/`. Its SHA-256 is `0c84dc8ef7394b242f6f29b8d493280c461e708ce69700ab6fc99665935c5910`. The estimated boot margin is 12,245 bytes and ITCM use is 28,952 bytes. The ordinary image under `build/game/` was left intact. The fresh HLE reference is in `build/generic-ir/loop/hle/`. Keep private test images and prepared assets local.
 
-For an isolated comparison with the previous generic pass set, add `-fno-promote-loop-records` to the generic regeneration command. To reproduce the original compiler control on the new compiler, also disable dispatch, leaves and records with `-fno-promote-dispatch -fno-promote-leaves -fno-promote-records` and use the previous scalar overrides below. Use the earlier replay commands with the adjusted Adon CSV and 6,400 display frames. Compare the local saved profiles from the project root with these commands.
+At the loop-analysis checkpoint, for an isolated comparison with the previous generic pass set, add `-fno-promote-loop-records` to the generic regeneration command. To reproduce the original compiler control on the new compiler, also disable dispatch, leaves and records with `-fno-promote-dispatch -fno-promote-leaves -fno-promote-records` and use the previous scalar overrides below. Use the earlier replay commands with the adjusted Adon CSV and 6,400 display frames. Compare the local saved profiles from the project root with these commands.
 
 ```sh
 d=build/generic-ir
