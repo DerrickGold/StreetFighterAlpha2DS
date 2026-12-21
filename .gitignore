@@ -1,0 +1,14 @@
+*.sfc
+*.smc
+*.nds
+*.sav
+*.srm
+*.dsv
+*.img
+*.bin
+*.rec
+__pycache__/
+.DS_Store
+/build/
+
+/screenshots/

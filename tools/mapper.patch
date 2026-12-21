@@ -1,0 +1,95 @@
+--- a/internal/rom/mapper.go
++++ b/internal/rom/mapper.go
+@@ -11,10 +11,13 @@
+ 	LoROM Mapper = iota
+ 	HiROM
+ 	ExHiROM
++	SDD1
+ )
+ 
+ func (m Mapper) String() string {
+ 	switch m {
++	case SDD1:
++		return "sdd1"
+ 	case HiROM:
+ 		return "hirom"
+ 	case ExHiROM:
+@@ -57,6 +60,11 @@
+ 	}
+ 	if (uint16(p[0x1c])|uint16(p[0x1d])<<8)^(uint16(p[0x1e])|uint16(p[0x1f])<<8) == 0xffff {
+ 		h.Score += 8
++		// Support the reset mapping of 32 Mbit S-DD1 boards without SRAM.
++		if h.Offset == 0x7fc0 && p[0x15] == 0x32 && p[0x16] == 0x43 && p[0x17] == 12 && p[0x18] == 0 && len(image) == 1<<22 {
++			h.Mapper = SDD1
++			h.Score += 8
++		}
+ 	}
+ 	for _, b := range p[:21] {
+ 		if b != 0 && b != ' ' {
+@@ -104,6 +112,9 @@
+ 	if (uint16(p[0x1c])|uint16(p[0x1d])<<8)^(uint16(p[0x1e])|uint16(p[0x1f])<<8) != 0xffff {
+ 		return ""
+ 	}
++	if h.Mapper == SDD1 {
++		return "sdd1"
++	}
+ 	switch p[0x16] {
+ 	case 3, 4, 5:
+ 		return "dsp"
+@@ -119,6 +130,9 @@
+ // Headerless synthetic fixtures retain their historical LoROM interpretation.
+ func (image Image) ValidateMapping() error {
+ 	h := image.Header()
++	if h.Mapper == SDD1 {
++		return nil
++	}
+ 	if h.Mapper == ExHiROM {
+ 		return fmt.Errorf("unsupported cartridge mapper exhirom: LoROM and HiROM are supported; ROM repacking is not a substitute for mapper support")
+ 	}
+@@ -148,6 +162,15 @@
+ // program banks: PB-sensitive code must keep its CPU address. Existing LoROM
+ // admission remains conservative; HiROM adds full-ROM banks' lower halves.
+ func (m Mapper) Offset(bank byte, addr uint16) (int, error) {
++	if m == SDD1 {
++		if bank >= 0xc0 {
++			return int(bank&63)<<16 | int(addr), nil
++		}
++		if bank&0x7f >= 0x40 {
++			return 0, fmt.Errorf("unmapped S-DD1 bank $%02X", bank)
++		}
++		return LoROMOffset(bank, addr)
++	}
+ 	if m == LoROM {
+ 		return LoROMOffset(bank, addr)
+ 	}
+--- a/internal/rom/window.go
++++ b/internal/rom/window.go
+@@ -34,7 +34,7 @@
+ 	switch image.Mapper() {
+ 	case LoROM:
+ 		count = min(128, (len(image)+0x7fff)/0x8000)
+-	case HiROM:
++	case HiROM, SDD1:
+ 		first = 0xc0
+ 		count = min(64, (len(image)+0xffff)/0x10000)
+ 	}
+--- a/internal/decoder/decoder.go
++++ b/internal/decoder/decoder.go
+@@ -274,7 +274,7 @@
+ 	automaticBound := ""
+ 	var automaticCandidates []uint32
+ 	if !authorized && instruction.Mode == cpu65816.INDIRX {
+-		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
++		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); image.Mapper() != rom.SDD1 && len(recovered.Entries) > 0 {
+ 			auth = DispatchAuth{Count: len(recovered.Entries), IndexReg: "X"}
+ 			authorized = true
+ 			automaticBound = recovered.Bound
+@@ -428,7 +428,7 @@
+ 	automaticBound := ""
+ 	var automaticCandidates []uint32
+ 	if !authorized {
+-		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
++		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); image.Mapper() != rom.SDD1 && len(recovered.Entries) > 0 {
+ 			auth = DispatchAuth{Count: len(recovered.Entries), IndexReg: "X"}
+ 			authorized = true
+ 			automaticBound = recovered.Bound

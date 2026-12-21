@@ -1,0 +1,247 @@
+--- a/arm9/video_hw.c
++++ b/arm9/video_hw.c
+@@ -122,7 +122,10 @@
+ // Reuse the source-row boundaries during preparation only. HBlank still
+ // consumes a complete row table including every per-line affine origin.
+ #ifndef SNESDS_RASTER_ROW_INDEX
+-#define SNESDS_RASTER_ROW_INDEX 0
++#define SNESDS_RASTER_ROW_INDEX 1
++#endif
++#if !SNESDS_RASTER_ROW_INDEX
++#error Indexed text preparation requires SNESDS_RASTER_ROW_INDEX
+ #endif
+ #ifndef SNESDS_SPARSE_AFFINE
+ #define SNESDS_SPARSE_AFFINE 0
+@@ -4692,7 +4695,7 @@
+ #endif
+ #endif
+ #if SNESDS_RASTER_ROW_INDEX
+-    for (int k = 0, row = 0; k < lines; k = sparse ? s_register_rows[++row] : k + 1) {
++    for (int k = 0, row = 0; k < lines; k = (sparse || text_runs) ? s_register_rows[++row] : k + 1) {
+ #else
+     for (int k = 0; k < lines; k++) {
+ #endif
+@@ -4845,7 +4848,7 @@
+     // A HUD scroll split can leave all the control registers constant.
+     // Use HBlank DMA for a register group only if one of its values changes.
+     if (text_runs) {
+-        const TextRaster change = StageTextControls(t->src, lines, t->scroll, t->bgcnt,
++        const TextRaster change = StageIndexedText(s_register_rows, lines, t->scroll, t->bgcnt,
+             t->dispcnt, t->use_fixed_window || t->use_layer_window ? t->window_dma : NULL,
+ #if SNESDS_3D_LAYER
+             fourth_scroll, low_scroll);
+@@ -4875,8 +4878,11 @@
+         t->raster_bgcnt = bgcnt_change != 0;
+         t->raster_dispcnt = dispcnt_change != 0;
+     }
+-    PrepareBlankLines(t);
+-    if (t->raster_dispcnt && !t->use_affine) EnableLayersEarly(t->dispcnt, (unsigned)lines);
++    PlanBlankLines(t, text_runs ? s_register_rows : NULL);
++    if (t->raster_dispcnt && !t->use_affine) {
++        if (text_runs) EnableRunsEarly(t->dispcnt, (unsigned)lines, s_register_rows);
++        else EnableLayersEarly(t->dispcnt, (unsigned)lines);
++    }
+     t->window_dma[kLines] = t->window_dma[kLines - 1];
+ #if SNESDS_SPARSE_AFFINE
+ #if SNESDS_VIDEO_M7_SPLIT_ADD
+--- a/arm9/video_updates.h
++++ b/arm9/video_updates.h
+@@ -42,15 +42,14 @@
+ // independent values must stay intact whenever it is displayed.
+ typedef struct { bool scroll, bgcnt, dispcnt; } TextRaster;
+ 
+-static inline TextRaster StageTextControls(const uint8_t *src, unsigned lines,
++static inline TextRaster StageIndexedText(const uint8_t *runs, unsigned lines,
+                                             uint32_t (*scroll)[4], uint32_t (*bg)[2],
+                                             uint32_t *display, uint32_t *window,
+                                             uint32_t fourth_enable, const int8_t low_layer[2])
+ {
+     const int bg2 = low_layer[0], bg3 = low_layer[1];
+     TextRaster change = {0};
+-    for (unsigned k = 0; k < lines; ++k) {
+-        if (src[k] != k) continue;
++    for (unsigned row = 0, k; (k = runs[row++]) < lines;) {
+         if (bg2 >= 0) scroll[k][2] = scroll[k][bg2];
+         if (bg3 >= 0) scroll[k][3] = scroll[k][bg3];
+         change.scroll |= (bg3 < 0 && (display[k] & fourth_enable)) ||
+@@ -60,8 +59,8 @@
+         change.dispcnt |= display[k] != display[0];
+     }
+     if (!change.scroll && !change.bgcnt && !change.dispcnt && !window) return change;
+-    for (unsigned k = 0, end; k < lines; k = end) {
+-        for (end = k + 1; end < lines && src[end] != end; ++end) {}
++    for (unsigned row = 0, k = 0, end; k < lines; k = end) {
++        end = runs[++row];
+         if (change.scroll) {
+             if (bg3 < 0) ExpandTextScroll(scroll, k, end);
+             else {
+@@ -134,6 +133,7 @@
+                                const uint16_t *colors, unsigned count, bool force)
+ {
+     updates->count = force ? kPaletteFull : 0;
++    if (!force && !memcmp(staged, colors, count * sizeof *staged)) return;
+     for (unsigned i = 0; i < count; ++i)
+         StageColor(updates, staged, i, colors[i] & 0x7fffu);
+ }
+@@ -459,3 +459,20 @@
+         before1 = display[k];
+     }
+ }
++
++// Only the last two lines of a constant display run can gain a bit
++// from the following run. Read the already adjusted preceding lines
++// even when two transitions are just one line apart. Never edit row 0.
++static inline void EnableRunsEarly(uint32_t *display, unsigned lines, const uint8_t *runs)
++{
++    const uint32_t bg = 0xf00u, obj = 0x1000u;
++    for (unsigned i = 1; runs[i] < lines; ++i) {
++        unsigned end = runs[i], k = end > 2 ? end - 2 : 1;
++        if (k < runs[i-1]) k = runs[i-1];
++        for (; k < end; ++k) {
++            const uint32_t next = (display[k+1] & (bg | obj)) |
++                                  (k+2 < lines ? display[k+2] & bg : 0u);
++            display[k] |= next & ((~display[k > 1 ? k-2 : 0] & bg) | (~display[k-1] & obj));
++        }
++    }
++}
+--- a/arm9/video_raster.inc
++++ b/arm9/video_raster.inc
+@@ -20,12 +20,12 @@
+ // A DS line with no layers shows the backdrop colour; a blanked SNES line is black. When a
+ // tiled frame has both visible and blanked lines, one DMA channel whose register group stays
+ // constant darkens the blanked ones. With no channel free they keep the backdrop.
+-static void PrepareBlankLines(LineTables *t)
++static void PlanBlankLines(LineTables *t, const uint8_t *runs)
+ {
+     t->bright_ch = -1;
+     if (s_forced_blank || !t->changes || t->use_affine) return;
+     unsigned blank = 0;
+-    for (int k = 0; k < kLines && !blank; k++)
++    for (int i = 0, k = 0; k < kLines && !blank; k = runs ? runs[++i] : k+1)
+         blank = t->src[k] == k && PPU_forcedBlank(&t->regs[k]);
+     if (!blank) return;
+     // No layer shows on a blanked line, so its scroll and control words are free: repeat
+@@ -34,11 +34,17 @@
+     while (shown < kLines && PPU_forcedBlank(&t->regs[t->src[shown]])) ++shown;
+     if (shown == kLines) return;
+     uint32_t scroll_change = 0, bgcnt_change = 0;
+-    for (int k = 0; k < kLines; k++) {
++    // Only the text path with no priority bands supplies runs.
++    // Visible repeats cannot add changes. Blanked rows still need
++    // their neighbour values for every HBlank transfer.
++    for (int i = 0, k = 0, end; k < kLines; k = end) {
++        end = runs ? runs[++i] : k + 1;
+         const int from = !k ? shown : k - 1;
+         if (PPU_forcedBlank(&t->regs[t->src[k]])) {
+-            if (t->raster_scroll || !k) memcpy(t->scroll[k], t->scroll[from], sizeof t->scroll[k]);
+-            if (t->raster_bgcnt || !k) memcpy(t->bgcnt[k], t->bgcnt[from], sizeof t->bgcnt[k]);
++            for (int j = k; j < end; ++j) {
++                if (t->raster_scroll || !j) memcpy(t->scroll[j], t->scroll[from], sizeof t->scroll[j]);
++                if (t->raster_bgcnt || !j) memcpy(t->bgcnt[j], t->bgcnt[from], sizeof t->bgcnt[j]);
++            }
+             continue;
+         }
+         // Priority bands can change BG control even on repeated SNES register rows.
+@@ -57,8 +63,11 @@
+     else return;
+     const uint16_t dark = 2u << 14 | 16u;
+     const uint16_t normal = s_brightness < 0 ? 2u << 14 | (uint16_t)-s_brightness : (uint16_t)s_brightness;
+-    for (int k = 0; k < kLines; k++)
+-        t->bright[k] = t->src[k] != k ? t->bright[k - 1] : PPU_forcedBlank(&t->regs[k]) ? dark : normal;
++    for (int i = 0, k = 0, end; k < kLines; k = end) {
++        end = runs ? runs[++i] : k + 1;
++        uint16_t value = PPU_forcedBlank(&t->regs[t->src[k]]) ? dark : normal;
++        for (int j = k; j < end; ++j) t->bright[j] = value;
++    }
+     // A transition into Mode 7 can defer publication and leave the tiled
+     // front frame's HBlank DMA running for another complete scan.
+     FlushRasterTable(t->bright, sizeof t->bright[0], true);
+--- a/tools/video_updates_test.c
++++ b/tools/video_updates_test.c
+@@ -310,7 +310,12 @@
+         for (unsigned n = 0; n < 2; ++n)
+             if (low[n] >= 0)
+                 for (unsigned k = 0; k < lines; ++k) expected[k][2 + n] = expected[k][low[n]];
+-        TextRaster flags = StageTextControls(src, lines, scroll, bg, disp, window ? win : NULL,
++        uint8_t runs[lines+1];
++        unsigned count = 0;
++        for (unsigned k = 0; k < lines; ++k)
++            if (src[k] == k) runs[count++] = k;
++        runs[count] = lines;
++        TextRaster flags = StageIndexedText(runs, lines, scroll, bg, disp, window ? win : NULL,
+                                              fourth, low);
+         const bool moving = move && (frame % 3 != 2 || low[0] < 0);
+         assert(flags.scroll == (moving || (bg3 && low[1] < 0)));
+@@ -325,6 +330,12 @@
+             assert(disp[flags.dispcnt ? k : 0] == ((show ? s : 0) | (bg3 ? fourth : 0)));
+             if (window) assert(win[k] == frame * lines + s);
+         }
++        uint32_t early[lines], full[lines];
++        for (unsigned k = 0; k < lines; ++k)
++            full[k] = early[k] = k == src[k] ? sample() : early[src[k]];
++        EnableLayersEarly(full, lines);
++        EnableRunsEarly(early, lines, runs);
++        assert(!memcmp(full, early, sizeof full));
+         assert(scroll[lines][0] == UINT32_MAX && bg[lines][0] == UINT32_MAX);
+         assert(disp[lines] == UINT32_MAX && win[lines] == UINT32_MAX);
+     }
+--- a/tools/video_blank_test.c
++++ b/tools/video_blank_test.c
+@@ -69,7 +69,7 @@
+     LineTables t;
+     Band(&t);
+     s_brightness = -5;
+-    PrepareBlankLines(&t);
++    PlanBlankLines(&t, NULL);
+     assert(t.bright_ch == 0 && !t.raster_scroll && !t.raster_bgcnt);
+     assert(t.scroll[0][0] == 23 && t.bgcnt[0][0] == 1u << 16 && flushed == t.bright);
+     EnableLayersEarly(t.dispcnt, kLines);
+@@ -117,7 +117,7 @@
+         // BG2's tile priority changes on a row with no captured register write.
+         if (priority)
+             for (int k = 24; k < 32; ++k) t.bgcnt[k][0] = 2u << 16;
+-        PrepareBlankLines(&t);
++        PlanBlankLines(&t, NULL);
+         assert(t.raster_scroll == scroll && t.raster_bgcnt == priority);
+         assert(t.bgcnt[24][0] == (priority ? 2u : 1u) << 16);
+         REG_VCOUNT = 192;
+@@ -129,8 +129,39 @@
+     }
+ }
+ 
++static void CheckRuns(void)
++{
++    uint32_t seed = 77;
++    for (int i = 0; i < 1024; ++i) {
++        uint8_t runs[kLines + 1];
++        LineTables a = {0};
++        a.raster_scroll = (i & 1) != 0;
++        a.raster_bgcnt = (i & 2) != 0;
++        a.use_fixed_window = (i & 4) != 0;
++        unsigned count = 0;
++        for (int k = 0; k < kLines; ++k) {
++            seed = seed * 1664525u + 1013904223u;
++            if (!k || (seed >> 28) < (unsigned)(1 + i % 16)) {
++                runs[count++] = (uint8_t)k;
++                a.regs[k].inidisp = seed >> 8;
++            }
++            int start = a.src[k] = runs[count-1];
++            a.dispcnt[k] = 0x1f00;
++            a.scroll[k][0] = start;
++            a.bgcnt[k][1] = start;
++        }
++        a.changes = count - 1;
++        runs[count] = kLines;
++        LineTables b = a;
++        PlanBlankLines(&a, NULL);
++        PlanBlankLines(&b, runs);
++        assert(!memcmp(&a, &b, sizeof a));
++    }
++}
++
+ int main(void)
+ {
++    CheckRuns();
+     CheckReplay();
+     CheckChannels();
+     puts("Blank-line DMA, priority bands and two consecutive scans passed");

@@ -1,0 +1,47 @@
+--- a/internal/emitter/poll_wait.go
++++ b/internal/emitter/poll_wait.go
+@@ -79,6 +79,22 @@
+ 		return ""
+ 	}
+ 	return fmt.Sprintf("cpu_poll_wait(cpu, 0x%06xu, %s, %du); ", taken.PC&0xffffff, address, width)
++}
++
++// In a two-instruction CMP long / Bxx self-loop the accumulator is
++// invariant. Only the first four APU latches in MMIO banks qualify.
++func apuAccumulatorPoll(block *cfg.Block, taken decoder.DecodeKey) string {
++	if taken != block.Entry || len(block.Instructions) != 2 {
++		return ""
++	}
++	read, branch := block.Instructions[0].Instruction, block.Instructions[1].Instruction
++	width := 2 - int(read.M&1)
++	addr := read.Operand & 0xffff
++	if read.Mnemonic != "CMP" || read.Mode != cpu65816.LONG || read.Operand&0x400000 != 0 ||
++		addr < 0x2140 || addr+uint32(width) > 0x2144 || (branch.Mnemonic != "BEQ" && branch.Mnemonic != "BNE") {
++		return ""
++	}
++	return fmt.Sprintf(" && !cpu_poll_apu_port_a(cpu, 0x%06xu, 0x%04xu, %du, %t)", taken.PC&0xffffff, addr, width, branch.Mnemonic == "BEQ")
+ }
+ 
+ // A CPX/BNE self-loop changes only comparison flags between reads. Its
+--- a/internal/emitter/state.go
++++ b/internal/emitter/state.go
+@@ -18,7 +18,7 @@
+ }
+ 
+ func statePoll(g *cfg.Graph, b *cfg.Block, taken decoder.DecodeKey) bool {
+-	return memoryPollWait(g, b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != ""
++	return memoryPollWait(g, b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != "" || apuAccumulatorPoll(b, taken) != ""
+ }
+ 
+ // Inspect the original guest records, including PCs hidden by composition.
+--- a/internal/emitter/function.go
++++ b/internal/emitter/function.go
+@@ -885,7 +885,7 @@
+ 								}
+ 							}
+ 						}
+-						apuPoll := apuPortZeroPoll(block, *taken) + xPoll
++						apuPoll := apuPortZeroPoll(block, *taken) + xPoll + apuAccumulatorPoll(block, *taken)
+ 						transfer := gotoOrTail(context, name, bank, key, *taken, local, options)
+ 						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, nestedTransfer(transfer)))
+ 					}

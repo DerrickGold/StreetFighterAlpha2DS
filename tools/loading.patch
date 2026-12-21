@@ -1,0 +1,54 @@
+--- a/arm9/main.c
++++ b/arm9/main.c
+@@ -198,6 +198,10 @@
+ void __wrap_exit(int code) { SnesDs_Halt((u32)code, __builtin_return_address(0)); }
+ void __wrap_abort(void) { SnesDs_Halt(0xABAB, __builtin_return_address(0)); }
+ 
++extern void SfaLoadingBegin(void);
++extern void SfaLoadingRom(unsigned bytes);
++extern void SfaLoadingEnd(int success);
++
+ static bool VerifyRom(FILE *file, const char *expected)
+ {
+     if (!expected || strlen(expected) != 64) return false;
+@@ -206,8 +210,12 @@
+     Sha256Context hash;
+     sha256_init(&hash);
+     size_t count;
+-    while ((count = fread(bytes, 1, sizeof bytes, file)) != 0)
++    unsigned done = 0;
++    while ((count = fread(bytes, 1, sizeof bytes, file)) != 0) {
+         sha256_update(&hash, bytes, count);
++        done += count;
++        SfaLoadingRom(done);
++    }
+     if (ferror(file) || fseek(file, 0, SEEK_SET)) return false;
+     sha256_final(&hash, digest);
+     for (unsigned i = 0; i < sizeof digest; ++i) {
+@@ -390,8 +398,9 @@
+     SnesDs_VideoHwInit(game->crop_top);
+     SnesDs_VideoHwSetSplitCrop(game->split_top, game->split_lower);
+ #endif
+-    printf("%s (%s video)\n", game->title, SNESDS_VIDEO_SW ? "software" : "hardware");
++    printf("%s\n", game->title);
+     SnesDs_StatsInit(console, game->title);  // after the banner: from here logs use the bottom 2 rows
++    SfaLoadingBegin();
+     g_snesds_debug.stage = 1;
+ #if SNESDS_HW_TRACE
+     SnesDs_ClockStart();
+@@ -477,6 +486,7 @@
+     }
+ #endif
+     if (!game->boot()) goto halt;
++    SfaLoadingEnd(1);
+ #if SNESDS_HW_TRACE
+     SnesDs_HwTraceBoot(4);
+ #endif
+@@ -611,6 +621,7 @@
+     }
+ 
+ halt:
++    SfaLoadingEnd(0);
+ #if SNESDS_VIDEO_SPLIT_LCD
+     SnesDs_VideoHalt();
+ #endif

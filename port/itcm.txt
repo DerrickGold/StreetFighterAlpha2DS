@@ -1,0 +1,18 @@
+# Entry, return and fallbacks of promoted routines.
+sr_promoted_call_open
+sr_promoted_run
+sr_promoted_call_index
+sr_promoted_check
+sr_promoted_jump
+sr_promoted_read8
+sr_promoted_read16
+call_ended@call_boundary.o
+# Decompression and the nested call path
+Sdd1Decode
+refill@sdd1.o
+sr_return_native
+sr_low_read8@promoted00_v2.o
+sr_low_read8@promoted01_v2.o
+sr_low_read16@promoted00_v2.o
+sr_low_read16@promoted01_v2.o
+ppu_dmaSingleFast

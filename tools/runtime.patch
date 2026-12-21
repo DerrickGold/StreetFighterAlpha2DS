@@ -1,0 +1,93 @@
+--- a/runtime/src/snes/cart.h
++++ b/runtime/src/snes/cart.h
+@@ -74,6 +74,8 @@
+ /* The Super FX board has both half-bank and linear ROM windows. Keep this
+  * decode shared by byte transfers and ROM shortcuts, including the pager. */
+ static inline SrCartMapping cart_bank_mapping(const Cart *cart, uint8_t bank) {
++    if (bank >= 0xc0u) return SR_CART_MAPPING_HIROM;
++    if ((bank & 0x7fu) >= 0x40u) return SR_CART_MAPPING_NONE;
+ #if SNESRECOMP_SUPERFX
+     if (cart->chip == SR_CART_CHIP_SUPERFX) {
+         bank &= 0x7fu;
+--- a/runtime/src/core/common_rtl.c
++++ b/runtime/src/core/common_rtl.c
+@@ -799,6 +799,8 @@
+ }
+ 
+ void WriteReg(uint16 reg, uint8 value) {
++    extern void Sdd1Set(unsigned, uint8);
++    if (reg >= 0x4800 && reg <= 0x4807) { Sdd1Set(reg - 0x4800, value); return; }
+     if (reg >= 0x2000u && reg < 0x2008u) {
+         if (msu1_enabled()) msu1_write(reg, value);
+         observe_register_access(true, reg, value);
+@@ -829,6 +831,8 @@
+ }
+ 
+ uint8 ReadReg(uint16 reg) {
++    extern uint8 Sdd1Get(unsigned);
++    if (reg >= 0x4800 && reg <= 0x4807) return Sdd1Get(reg - 0x4800);
+     if (reg >= 0x2000u && reg < 0x2008u) {
+         uint8 value = msu1_enabled() ? msu1_read(reg) : 0u;
+         observe_register_access(false, reg, value);
+--- a/runtime/src/snes/dma.c
++++ b/runtime/src/snes/dma.c
+@@ -436,6 +436,12 @@
+     for (unsigned index = 0; index < kDmaChannelCount && dma->dmaBusy; ++index) {
+         DmaChannel *channel = &dma->channel[index];
+ #if defined(SNESRECOMP_PLATFORM_HOOKS)
++        extern bool Sdd1Transfer(Snes *, unsigned, DmaChannel *);
++        if (channel->dmaActive && Sdd1Transfer(dma->snes, index, channel)) {
++            channel->dmaActive = false;
++            channel->size = channel->offIndex = 0;
++            continue;
++        }
+         if (channel->dmaActive && dma_fast_path(dma, channel)) continue;
+ #endif
+         while (dma->dmaBusy && channel->dmaActive) {
+--- a/runtime/src/core/diagnostic.c
++++ b/runtime/src/core/diagnostic.c
+@@ -233,6 +233,8 @@
+ 
+ RecompReturn sr_dispatch_oob_warn(CpuState *cpu, uint32 site_pc24,
+                                   uint16 index_value) {
++    extern void SfaMissing(uint32, uint32);
++    SfaMissing(site_pc24, 0);
+     unsigned index;
+     if (getenv("SNESRECOMP_NO_OOB_WARNING") != NULL) return RECOMP_RETURN_NORMAL;
+     for (index = 0u; index < g_oob_warning_count; ++index) {
+@@ -265,6 +267,8 @@
+  * directive that fixes it.
+  */
+ RecompReturn sr_unresolved_indirect_jump(CpuState *cpu, uint32 site_pc24) {
++    extern void SfaMissing(uint32, uint32);
++    SfaMissing(site_pc24, 0);
+     if (trap_should_report(site_pc24, 0u)) {
+         print_cpu("indirect-unresolved", cpu, g_last_recomp_func, site_pc24);
+         fprintf(stderr,
+@@ -281,6 +285,8 @@
+ 
+ RecompReturn sr_unresolved_stub_warn(CpuState *cpu, uint32 target_pc24,
+                                      const char *function_name) {
++    extern void SfaMissing(uint32, uint32);
++    SfaMissing(0, target_pc24);
+     if (trap_should_report(target_pc24, 1u)) {
+         print_cpu("unresolved-stub", cpu, function_name, target_pc24);
+         fprintf(stderr,
+@@ -302,6 +308,8 @@
+ RecompReturn sr_missing_mx_variant_warn(
+         CpuState *cpu, uint32 target_pc24, uint8 requested_m,
+         uint8 requested_x, const char *function_name) {
++    extern void SfaMissing(uint32, uint32);
++    SfaMissing(target_pc24, target_pc24);
+     const uint32 detail = 0x10u |
+         ((uint32)(requested_m & 1u) << 1) | (uint32)(requested_x & 1u);
+     if (trap_should_report(target_pc24, detail)) {
+@@ -323,6 +331,8 @@
+                                      uint32 target_pc24,
+                                      const char *function_name,
+                                      const char *target_label) {
++    extern void SfaMissing(uint32, uint32);
++    SfaMissing(source_pc24, target_pc24);
+     if (trap_should_report(source_pc24, 2u)) {
+         print_cpu("unresolved-goto", cpu, function_name, source_pc24);
+         fprintf(stderr,

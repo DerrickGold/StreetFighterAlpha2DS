@@ -1,0 +1,14 @@
+--- a/arm9/rom_shadow.c
++++ b/arm9/rom_shadow.c
+@@ -36,8 +36,9 @@
+ #if SNESDS_STOCK_RAM
+     // Two fixed runs of pages (snesds_shared.h): the original reservation, then the
+     // main RAM freed by moving the ARM7's sample cache into VRAM.
+-    kFirstRunSlots = SNESDS_STOCK_ROM_CACHE_SIZE / kPageSize,
+-    kCacheSlots = kFirstRunSlots + SNESDS_STOCK_ROM_CACHE2_SIZE / kPageSize,
++    // The port holds the two complete fighter tables above these pages.
++    kFirstRunSlots = 72u * 1024u / kPageSize,
++    kCacheSlots = kFirstRunSlots,
+ #else
+     kCacheSlots = SNESDS_ROM_CACHE_SLOTS,
+ #endif

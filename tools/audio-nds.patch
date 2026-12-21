@@ -1,0 +1,112 @@
+--- a/arm9/apu7_link.c
++++ b/arm9/apu7_link.c
+@@ -465,11 +465,11 @@
+ uint32_t g_snesds_apu7_poll_batches;
+ uint32_t g_snesds_apu7_batched_reads;
+ 
+-static unsigned PollPorts(Apu *apu, unsigned port, unsigned width,
+-                          uint16_t token, uint32_t long_polls)
++static unsigned PollUntil(Apu *apu, unsigned port, unsigned width,
++                          uint16_t token, uint32_t long_polls, bool changed)
+ {
+     uint32_t *command = Reserve(2);
+-    command[0] = (uint32_t)SNESDS_MSG_POLL << 28 | (width == 2u ? 1u << 18 : 0u) |
++    command[0] = (uint32_t)SNESDS_MSG_POLL << 28 | (changed ? 1u << 19 : 0u) | (width == 2u ? 1u << 18 : 0u) |
+                  port << 16 | token;
+     command[1] = long_polls;
+     const SnesDsShared *sh = Sync();
+@@ -483,6 +483,16 @@
+     ++g_snesds_apu7_poll_batches;
+     g_snesds_apu7_batched_reads += sh->spc_poll_count;
+     return sh->spc_poll_count;
++}
++
++static unsigned PollPorts(Apu *apu, unsigned port, unsigned width, uint16_t token, uint32_t cycles)
++{
++    return PollUntil(apu, port, width, token, cycles, false);
++}
++
++static unsigned PollChanged(Apu *apu, unsigned port, unsigned width, uint16_t token, uint32_t cycles)
++{
++    return PollUntil(apu, port, width, token, cycles, true);
+ }
+ #endif
+ 
+@@ -522,6 +532,7 @@
+     s_backend.port_acknowledged = PortAcknowledged;
+ #if SNESDS_BATCH_APU_POLLS
+     s_backend.poll_ports = PollPorts;
++    s_backend.poll_changed = PollChanged;
+ #endif
+ #if SNESDS_CHUNK_APU_TRANSFERS
+     s_backend.transfer_packets = TransferPackets;
+@@ -535,6 +546,7 @@
+     s_backend.read_ports = NULL;
+     s_backend.port_acknowledged = NULL;
+     s_backend.poll_ports = NULL;
++    s_backend.poll_changed = NULL;
+     s_backend.transfer_packets = NULL;
+     g_sr_apu_backend = policy ? &s_backend : NULL;
+ }
+--- a/arm7/spc7.c
++++ b/arm7/spc7.c
+@@ -564,7 +564,7 @@
+         uint16_t value = s_out[port];
+         if (word) value |= (uint16_t)s_out[port + 1u] << 8;
+         ObservePorts(mask);
+-        if (value == token) return count;
++        if ((value == token) != ((message & (1u << 19)) != 0)) return count;
+     }
+     return 32;
+ }
+--- a/include/snesds_shared.h
++++ b/include/snesds_shared.h
+@@ -202,7 +202,7 @@
+                           // address << 16, the bytes (padded)
+     SNESDS_MSG_OBSERVE = 7, // low 4 bits: output latches read by the CPU
+     SNESDS_MSG_PACKETS = 9, // request and reply are in the shared header
+-    SNESDS_MSG_POLL = 8,    // token in bits 0–15, port in 16–17, word flag in 18; next word: cycle bitmap
++    SNESDS_MSG_POLL = 8,    // token in bits 0–15, port in 16–17, word flag in 18, stop on change in 19, then cycle bitmap
+ };
+ 
+ // The ARM9 writes only the first cache line and the ARM7 only the others, so the ARM9 can
+--- a/tools/spc7_ports_test.c
++++ b/tools/spc7_ports_test.c
+@@ -144,6 +144,29 @@
+     SnesDs_Apu7Run(128);
+     ReadPorts(&apu, 8);
+     assert(apu.outPorts[3] == 0x43);
++}
++
++static void CheckChangedPoll(void)
++{
++    // Compare the same echo via both stop conditions. Include the high
++    // latch of a word and a non-uniform 2/3-cycle schedule.
++    for (unsigned width = 1; width <= 2; ++width) {
++        unsigned port = 4 - width;
++        uint16_t old = width == 1 ? 0x11 : 0x1155;
++        uint16_t next = width == 1 ? 0x42 : 0x4255;
++        Driver(3, 0x11550000);
++        SnesDs_Apu7Port(3, 0x42, 0);
++        unsigned n = PollChanged(&apu, port, width, old, 0x55555555u);
++        assert(n > 1 && n < 32);
++        assert(Spc7_Now() == 2 * n + (n + 1) / 2);
++        assert(apu.outPorts[3] == 0x42);
++        if (width == 2) assert(apu.outPorts[2] == 0x55);
++        assert(PollChanged(&apu, port, width, old, 0) == 1);
++        assert(PollChanged(&apu, port, width, next, 0) == 32);
++        Driver(3, 0x11550000);
++        SnesDs_Apu7Port(3, 0x42, 0);
++        assert(PollPorts(&apu, port, width, next, 0x55555555u) == n);
++    }
+ }
+ 
+ static void CheckDriverChanges(void)
+@@ -591,6 +614,7 @@
+     CheckEcho(RetiredWrite);
+     CheckSynchronousReads();
+     CheckBatchedPoll();
++    CheckChangedPoll();
+     CheckDriverChanges();
+ #if SNESDS_EARLY_ECHO_MASK & 8
+     CheckProof();
