@@ -2,6 +2,65 @@
 
 This log keeps cartridge details, traces and policy with the port. The first section records the changes now in the shared working trees. Older sections describe the original experiments and the private patches needed with earlier checkouts.
 
+## Generic promotion versus gameplay HLE
+
+The controls use the same stock 4 MiB DS, ARM7 audio, active fighter tables, 72 KiB ROM pager with raster scratch, video and ITCM configuration. The cartridge mapper, S-DD1, task resumption and graphics caches still belong to this port. For every generic row, the command, sprite and frame replacements are all disabled. The HLE row uses the ordinary build with those three groups enabled. The earlier broad baseline below also changed DS configuration, so it answers a different question.
+
+The timed interpreter runs with caches and an already prepared graphics pack. Each cell gives modeled ARM9 cycles per guest frame followed by display refreshes for 1,200 guest intervals. Sum the model column of the full ARM9 profile/sites.csv and divide by 1,200. This includes adapter and idle work. A refresh-limited FPS result can hide considerable differences in available CPU time. Flashcart latency, physical display artifacts and hardware FPS still require a DS test.
+
+| Build | Ryu vs Dan, 2297–3497 | Adon vs Zangief, 3500–4700 |
+| --- | ---: | ---: |
+| Existing compiler, no gameplay HLE | 1,058,541 / 1,206 | 1,073,976 / 1,207 |
+| Dispatch only | 1,023,481 / 1,202 | 1,061,284 / 1,204 |
+| Inline leaves only | 1,056,000 / 1,205 | 1,075,348 / 1,207 |
+| Dispatch, inline leaves and leaf ROM spans | 992,880 / 1,201 | 1,031,916 / 1,202 |
+| Same, plus guarded returns | 998,837 / 1,201 | 1,039,745 / 1,202 |
+| All above plus caller reuse | 980,452 / 1,200 | 1,020,947 / 1,202 |
+| Dispatch, inline leaves and ROM spans with caller reuse | 976,183 / 1,200 | 1,015,347 / 1,202 |
+| Gameplay HLE | 915,227 / 1,200 | 973,810 / 1,201 |
+
+### What the compiler found
+
+1. Eight command tails converge on a small indexed dispatcher. The forced list already uses 10,420 instructions after sharing despite a nominal 9,000 budget. A 10,434 limit lets the planner refill 14 slots with one more routine. Raising the limit alone produced identical generated code. The compiler found three sites where it can predict selector zero, check the live pointer and use the normal transfer on a miss.
+2. Ordinary balanced calls already avoid activation records. Nine calls in loops could inline a small leaf while keeping guest stack writes and required unwind paths. A separate experiment guarded eight short routes to RTS through local operations and proven RAM reads. The guards are independently selectable with `-fpromote-returns`. Measure them separately because misses repeat work and code layout also changes.
+3. Overlapping reads with the same bank and index can share a resident ROM span of at most eight bytes. Five reads in the sprite callers can reuse the leaf's snapshot. The compiler stops at possible changes to the index, bank or mapping. Cold pages and device reads retain ordinary access behavior.
+
+The three switches in `tools/regen.sh` enable dispatch, leaves and records. Guarded returns cost another 4,269 and 5,600 modeled cycles per frame with caller reuse, so this build leaves them off. The earlier isolated leaf result also argues for measuring combinations on the linked image. In the final build the Ryu map and first setup took 132 and 561 refreshes. Adon setup took 617. Both combat windows loaded 34 and 19 ROM pages respectively, served two and zero graphics pack reads, and decoded no graphics live. Ryu needed four packed instruction loads compared with two for HLE. Adon needed zero on both.
+
+### Replay checks and timing caveat
+
+Start then repeated B presses enter Arcade with Ryu. The first fight, KO, scoring, setup and live round two occurred at guests 2,297, 4,898, 5,382, 5,517 and 5,708. All 6,689 shared guest entries matched HLE on requested keys, sampled pad and WRAM. All 5,828 changed top images matched in order across the common run, including 1,201 in the profile window. Ryu recovered 57.47% of the cycle gap and used 6.66% more cycles than HLE at the same 59.83 FPS.
+
+The sweep above keeps the original grid01 replay. All 4,921 common changed Adon images matched, including 1,202 in the fight window. The final generic build sampled the X release at 3,501 while HLE still saw X pressed for that guest. WRAM hashes diverged from 3,502 through 3,546. To compare identical sampled inputs, move only the line `3501,16` to `3500,16` in a copy of grid01.csv and use the copy for all three builds with 6,400 display frames.
+
+On that adjusted Adon replay, all three builds matched for 5,808 common entries. The final generic build and HLE matched for 5,830 entries and all 1,202 changed fight images. The full common run took ten more refreshes with generic code, including one extra refresh in combat. These are the matched results.
+
+```text
+control     1,073,952 ARM9 cycles/frame   1207 refreshes   59.48 FPS
+generic     1,015,259 ARM9 cycles/frame   1202 refreshes   59.73 FPS
+hle           973,882 ARM9 cycles/frame   1201 refreshes   59.78 FPS
+Generic cycle change vs control -5.47%, vs HLE +4.25%
+Share of control-to-HLE cycle gap recovered 58.65%
+```
+
+The three-pass hardware cartridge has SHA-256 `68a2774dcdd926934419efac0b146a0b8dcdb6373ae5f055a9350f64522e5b67` and one 147,456-byte instruction file in NitroFS. It matches the external image from the test build byte for byte. The private images also match each other. The linker estimates 320,836 free bytes against 309,327 needed at boot, leaving 11,509 bytes. ITCM use is 28,952 bytes. The ordinary HLE cartridge remains the default and has a larger boot margin.
+
+The next compiler investigation should compare the generated sprite loop at $C0:5C93 with the sprite shortcut. Its prominent generated body alone accounts for 24,686 and 26,219 cycles per guest frame. Check whether loop-invariant address guards and flag materialization can move out of the loop. Open-call handling still costs 44,863 and 37,741 cycles, close to the HLE reference's 43,542 and 37,679. The largest symbol, SnesDs_VideoHwPrepare, is also similar on both builds. These are exclusive symbol costs, so none alone measures the full savings available.
+
+### Reproduce the comparison
+
+Run `sh tools/generic-ir.sh` with the matching shared compiler and runtime. The external cartridge goes to `build/generic-ir/StreetFighterAlpha2DS.nds`. The normal HLE build stays in `build/game/`. For profiling, set `EMBED_ROM=1` and keep the printed trial directory private. Set RUNNER to the absolute path of the timed stock interpreter before changing into that directory.
+
+```sh
+python3 tests/replays.py
+python3 tools/smoke.py --runner "$RUNNER" --keys build/replays/arcade-b.csv --fighter ryu --profile-fight --fight-start 2297 --rounds --frames 7400 --out build/b
+python3 tools/smoke.py --runner "$RUNNER" --keys build/replays/grid01.csv --fighter adon --profile-fight --check-resident --fight-start 3500 --frames 6500 --out build/adon
+```
+
+For a same-settings control in another fresh project copy, use `EMBED_ROM=1 SFA_SCALAR_COMMANDS=1 SFA_SCALAR_SPRITES=1 SFA_SCALAR_FRAME=1 sh tools/build.sh`. For HLE use `EMBED_ROM=1 sh tools/build.sh` with no scalar overrides. Repeat the two commands after generating replays. Compare guest.csv files with `tools/compare_replays.py --fight-screen --fight-start` and the corresponding start frame. The local comparison data is under `build/generic-ir/` and the HLE reference is in `build/shared-runtime/`.
+
+Run `python3 tools/compare_ir.py CONTROL GENERIC HLE` with three replay directories for the same route. The tool checks profile boundaries, input, WRAM and changed fight images before computing cycle differences. It refuses the original Adon comparison at guest 3,501. Use the adjusted replay for the three-way measurement.
+
 ## Shared raster IRQ, ROM pager and boot interfaces
 
 The C runtime in snesrecomp-go now offers `SR_PPU_SCANOUT_IRQ_HDMA`. The adapter opts in when the header supports it. After each visible raster callback the runner samples the final $420C mask, applies suppression, and starts added channels on the next line. A retained channel keeps its direct or indirect cursor. A finished table stays retired until the mask disables and re-enables it. The default still samples at line zero. This models the port's callback boundaries. It cannot observe two writes that cancel each other inside a callback.
@@ -24,7 +83,7 @@ The B route reached combat, KO, scoring, the next setup and live round two at gu
 
 The rebuilt external and private cartridges each matched their tested counterparts byte for byte. The external cartridge SHA-256 is `912049ef23029f42455ec074d113703635f5de6f20ccbddcb6fca5e53603445e`. NitroFS contains one 147,456-byte packed instruction file. The link estimates a 14,389-byte boot margin and uses 28,952 bytes of ITCM. The host suite checked all 361 pose pairings. Shared checks include the standard and headless ABI tests with optional line clocks, storage variants, guard bytes on reserved RAM, verification progress and rejection of mismatched ROMs.
 
-### Next compiler experiments
+### Original compiler experiment plan
 
 The current profiles attribute 43,542 and 37,679 modeled ARM9 cycles per frame to `sr_promoted_call_open` and 34,919 and 65,431 to `sr_compact_run` for Ryu and Adon respectively. These counts cover only instructions in each symbol. Sum the model column of `profile/sites.csv` inside each symbol range from `symbols.txt` and divide by 1,200. The largest individual symbol on both routes was `SnesDs_VideoHwPrepare` at 90,879 and 72,413 cycles per frame.
 

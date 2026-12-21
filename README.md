@@ -75,6 +75,8 @@ The host tests exercise SPC restart handling, port polling on both processors, t
 
 `tests/registry.py` checks 206 required address and CPU-width combinations after pruning, including the 20 stage setup and rendering table slots. This checks that the routines exist. Arcade playtesting covers a subset of fights. Additional paths were located in reference emulator runs with forced stage selections and shortened fights. The DS replays only supply controller input.
 
+Run `sh tools/generic-ir.sh` to try the three optional compiler passes with command, sprite and frame shortcuts disabled. This requires the shared compiler with `-fpromote-dispatch`, `-fpromote-leaves` and `-fpromote-records`. The script writes `build/generic-ir/StreetFighterAlpha2DS.nds` separately and keeps the usual ARM7, graphics cache, placement and display settings. The ordinary build still uses gameplay HLE. See the [measured comparison](docs/UPSTREAM-NOTES.md#generic-promotion-versus-gameplay-hle) for the CPU cost, replay controls and hardware caveats.
+
 Run `sh tools/baseline.sh` to build and profile the shared compiler without the port’s combat shortcuts, custom ITCM list or storage and video overrides. The script keeps the boot, cartridge, graphics and audio integration in place. It uses a fresh private directory under `build/` and leaves your playable image alone. Use `SFA_SCALAR_POLLS=1 sh tools/baseline.sh` to compare scalar audio waits.
 
 The previous ROM-cache build measured 53–57 FPS on hardware, with intermittent graphics corruption. The buffered build needs a fresh hardware test. Keep the existing cache files. To repeat the playable Arcade check on a private emulator build, run the following commands with a fresh output directory.

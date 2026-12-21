@@ -7,7 +7,9 @@ export SNESDS_ROOT=$root/build/ds-adapter
 # SFA_BASELINE keeps the mapper, scheduler, graphics caches and audio
 # driver fixed. Measure shared code without private performance patches.
 export SFA_BASELINE=${SFA_BASELINE:-0}
-if [ "$SFA_BASELINE" = 1 ]; then
+# For a compiler comparison, keep the playable build's cache, audio,
+# video and placement settings while turning off all three gameplay hooks.
+if [ "$SFA_BASELINE" = 1 ] || [ "${SFA_GENERIC_IR:-0}" = 1 ]; then
     export SFA_SCALAR_COMMANDS=1 SFA_SCALAR_SPRITES=1 SFA_SCALAR_FRAME=1
 fi
 if [ "${1:-}" != --relink ]; then
