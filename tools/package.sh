@@ -12,7 +12,7 @@ record=$(sed -n 's/^#define SNESDS_PACKED_IR_FILE "nitro:\/\(ir-[a-f0-9]*\.bin\)
 test -f "build/assets/$record"
 cp "build/assets/$record" "$assets/"
 package() {
-    SNESDS_BANNER_TITLE="Street Fighter Alpha 2;DS homebrew" \
+    SNESDS_BANNER_TITLE="Street Fighter Alpha 2;DS demo v0.1.0" \
         sh "$SNESDS_ROOT/tools/pack_cartridge.sh" "build/$1.nds" \
         build/game/game.elf build/arm7-stock/arm7.elf "$assets"
 }

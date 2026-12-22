@@ -12,3 +12,13 @@ __pycache__/
 /build/
 
 /screenshots/
+
+# Local release archives, extracted data and development traces.
+*.zip
+*.nds.sha256
+*.rom
+*.elf
+*.dat
+*.img.idx
+*.smc.gz
+*.sfc.gz
